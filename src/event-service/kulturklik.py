@@ -52,6 +52,13 @@ def _date(item: dict) -> datetime | None:
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ)
 
 
+def _float(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _text(value: str | None) -> str:
     return html.unescape(re.sub(r"\s+", " ", value or "")).strip()
 
@@ -75,6 +82,11 @@ def map_event(item: dict) -> dict | None:
         "url": (item.get("purchaseUrlEs") or item.get("sourceUrlEs") or item.get("urlEventEs") or None),
         "genre": None,
         "source": "kulturklik",
+        # Solo trae las coordenadas del municipio; la sala se busca en OpenStreetMap al abrir el mapa (geo.py).
+        "latitude": _float(item.get("municipalityLatitude")),
+        "longitude": _float(item.get("municipalityLongitude")),
+        "address": None,
+        "geo_precision": "city" if _float(item.get("municipalityLatitude")) is not None else None,
     }
 
 

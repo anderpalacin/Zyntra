@@ -72,11 +72,11 @@ button, .button {
 button:active:not(:disabled), .button:active { transform: scale(0.97); }
 button:disabled { opacity: 0.55; cursor: default; }
 button.secondary, .button.secondary { background: var(--surface-2); color: var(--text); }
-button.ghost { background: transparent; color: var(--muted); padding: 6px 10px; }
+button.ghost, .button.ghost { background: transparent; color: var(--muted); padding: 6px 10px; }
 @media (hover: hover) and (pointer: fine) {
   button:hover:not(:disabled), .button:hover { background: var(--accent-hover); }
   button.secondary:hover:not(:disabled), .button.secondary:hover { background: var(--surface-3); }
-  button.ghost:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+  button.ghost:hover:not(:disabled), .button.ghost:hover { color: var(--text); background: var(--surface-2); }
 }
 
 input {
@@ -474,3 +474,43 @@ input:focus { outline: none; border-color: var(--accent-ink); box-shadow: 0 0 0 
 .lineup { margin: 28px 0 4px; }
 .lineup h2 { font-size: 1.25rem; margin: 0 0 4px; }
 .lineup .artist-results { margin-top: 10px; }
+
+/* filtros de la lista de conciertos: artista + fechas */
+.filters { display: grid; gap: 14px; margin: 0 0 22px; padding: 16px 18px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.filters-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.filter-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 0 1 170px; }
+.filter-field.grow { flex: 1 1 240px; }
+.filter-field label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+.filters .chips { margin-top: 0; align-items: center; }
+.clear-filters { margin-left: auto; }
+@media (max-width: 600px) {
+  .filter-field:not(.grow) { flex: 1 1 130px; }
+  .clear-filters { margin-left: 0; }
+}
+
+/* mapa de la sala (Leaflet + OpenStreetMap) en el detalle del evento */
+.venue { margin: 28px 0 4px; }
+.venue h2 { display: flex; align-items: center; gap: 8px; font-size: 1.25rem; margin: 0 0 4px; }
+.venue h2 svg { color: var(--accent-ink); flex: none; }
+.venue-map {
+  position: relative; isolation: isolate; z-index: 0; /* las capas de Leaflet no tapan la cabecera fija */
+  height: 320px; margin-top: 12px; border-radius: var(--radius); overflow: hidden;
+  border: 1px solid var(--line); background: var(--surface-2);
+}
+.venue-map-loading { animation: venue-pulse 1.4s ease-in-out infinite; }
+@keyframes venue-pulse { 50% { opacity: 0.55; } }
+.venue-map .leaflet-control-attribution { font-size: 0.72rem; }
+.venue-map .leaflet-popup-content { font: 0.92rem/1.4 var(--font); color: var(--text); }
+.venue-links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.venue-pin { background: none; border: 0; }
+.venue-pin-dot {
+  display: block; width: 26px; height: 26px; margin: 0 auto; border-radius: 50% 50% 50% 0;
+  background: var(--accent); border: 3px solid #fff; transform: rotate(-45deg);
+  box-shadow: 0 6px 14px rgba(90, 62, 40, 0.35);
+}
+.venue-pin-dot::after {
+  content: ''; position: absolute; inset: 0; margin: auto; width: 8px; height: 8px; border-radius: 50%; background: #fff;
+}
+.venue-pin-dot { position: relative; }
+@media (max-width: 600px) { .venue-map { height: 260px; } }
+@media (prefers-reduced-motion: reduce) { .venue-map-loading { animation: none; } }

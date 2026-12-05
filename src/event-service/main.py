@@ -25,11 +25,12 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Path, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import DateTime, Float, Integer, String, create_engine, func, or_, select, text
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, create_engine, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 import artists
+import geo
 import kulturklik
 from artists import UpstreamError
 
@@ -72,6 +73,23 @@ class Event(Base):
     url: Mapped[str | None] = mapped_column(String(500))
     genre: Mapped[str | None] = mapped_column(String(100))
     source: Mapped[str] = mapped_column(String(30), default="demo")
+    # Ubicación para el mapa: "venue" = la sala exacta (Ticketmaster); "city" = solo el municipio (Kulturklik).
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    address: Mapped[str | None] = mapped_column(String(300))
+    geo_precision: Mapped[str | None] = mapped_column(String(10))
+
+
+class VenueLocation(Base):
+    """Salas ya buscadas en Nominatim (encontradas o no), para no repetir la búsqueda."""
+    __tablename__ = "venue_locations"
+
+    key: Mapped[str] = mapped_column(String(300), primary_key=True)  # sala|ciudad normalizados
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    address: Mapped[str | None] = mapped_column(String(300))
+    found: Mapped[bool] = mapped_column(Boolean, default=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class EventOut(BaseModel):
@@ -88,6 +106,15 @@ class EventOut(BaseModel):
     url: str | None
     genre: str | None = None
     source: str
+
+
+class LocationOut(BaseModel):
+    latitude: float
+    longitude: float
+    precision: str  # "venue": la sala; "city": no se encontró la sala y se muestra la ciudad
+    venue: str
+    city: str
+    address: str | None = None
 
 
 # ---------------------------------------------------------------- base de datos
@@ -132,6 +159,9 @@ def init_db() -> None:
         db.execute(text("ALTER TABLE events ADD COLUMN IF NOT EXISTS url VARCHAR(500)"))
         db.execute(text("ALTER TABLE events ALTER COLUMN name TYPE VARCHAR(300)"))
         db.execute(text("ALTER TABLE events ADD COLUMN IF NOT EXISTS genre VARCHAR(100)"))
+        for column, kind in (("latitude", "DOUBLE PRECISION"), ("longitude", "DOUBLE PRECISION"),
+                             ("address", "VARCHAR(300)"), ("geo_precision", "VARCHAR(10)")):
+            db.execute(text(f"ALTER TABLE events ADD COLUMN IF NOT EXISTS {column} {kind}"))
         db.execute(text("CREATE EXTENSION IF NOT EXISTS unaccent"))  # 'San Sebastian' encuentra 'San Sebastián'
         for artist, genre in DEMO_GENRES.items():  # demos creados antes de existir la columna
             db.execute(
@@ -231,6 +261,12 @@ def _map_tm_event(e: dict) -> dict | None:
         return None
     attraction = (emb.get("attractions") or [{}])[0]
     prices = e.get("priceRanges") or [{}]
+    loc = venue.get("location") or {}
+    try:
+        lat, lon = float(loc["latitude"]), float(loc["longitude"])
+    except (KeyError, TypeError, ValueError):
+        lat = lon = None
+    street = (venue.get("address") or {}).get("line1")
     return {
         "external_id": e["id"],
         "name": e["name"][:300],
@@ -243,6 +279,10 @@ def _map_tm_event(e: dict) -> dict | None:
         "url": e.get("url"),
         "genre": _genre(e),
         "source": "ticketmaster",
+        "latitude": lat,
+        "longitude": lon,
+        "address": street[:300] if street else None,
+        "geo_precision": "venue" if lat is not None else None,
     }
 
 
@@ -426,6 +466,54 @@ def get_event(event_id: int = Path(ge=1, le=2_147_483_647), db: Session = Depend
     if not event:
         raise HTTPException(404, "Evento no encontrado")
     return event
+
+
+def _venue_location(db: Session, event: Event) -> dict | None:
+    """Coordenadas de la sala, buscándola en Nominatim la primera vez (queda guardada para todos sus conciertos)."""
+    key = geo.venue_key(event.venue, event.city)
+    cached = db.get(VenueLocation, key)
+    if cached:
+        return {"latitude": cached.latitude, "longitude": cached.longitude, "address": cached.address} if cached.found else None
+    near = (event.latitude, event.longitude) if event.latitude is not None else None
+    try:
+        # Kulturklik nombra los municipios vascos con su nombre oficial (Ordizia, Hondarribia): se piden en euskera.
+        lang = "eu,es" if event.source == "kulturklik" else "es"
+        hit = geo.geocode_venue(event.venue, event.city, near, lang)
+    except httpx.HTTPError as exc:  # fallo temporal: no se guarda, se reintentará
+        log.warning("Nominatim no disponible (%s)", type(exc).__name__)
+        return None
+    db.execute(
+        insert(VenueLocation)
+        .values(key=key, found=hit is not None, **(hit or {}))
+        .on_conflict_do_nothing(index_elements=[VenueLocation.key])
+    )
+    db.commit()
+    return hit
+
+
+@app.get("/events/{event_id}/location", response_model=LocationOut)
+def event_location(event_id: int = Path(ge=1, le=2_147_483_647), db: Session = Depends(get_db)):
+    """Dónde es el concierto, para el mapa. 404 si no se sabe ni la ciudad."""
+    event = db.get(Event, event_id)
+    if not event:
+        raise HTTPException(404, "Evento no encontrado")
+    base = {"venue": event.venue, "city": event.city}
+    if event.geo_precision == "venue" and event.latitude is not None:
+        return {**base, "latitude": event.latitude, "longitude": event.longitude,
+                "address": event.address, "precision": "venue"}
+    if geo.known_venue(event.venue):
+        hit = _venue_location(db, event)
+        if hit:
+            return {**base, **hit, "precision": "venue"}
+    if event.latitude is not None:
+        return {**base, "latitude": event.latitude, "longitude": event.longitude, "precision": "city"}
+    try:
+        point = artists._cached(("city-geo", geo.norm(event.city)), 86400, lambda: geo.geocode_city(event.city))
+    except httpx.HTTPError:
+        point = None
+    if not point:
+        raise HTTPException(404, "Ubicación no disponible")
+    return {**base, "latitude": point[0], "longitude": point[1], "precision": "city"}
 
 
 # ---------------------------------------------------------------- artistas

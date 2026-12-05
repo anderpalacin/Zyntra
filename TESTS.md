@@ -47,6 +47,36 @@
 | Gemini con clave falsa | Cae al intérprete básico | `400` de Google → `engine: "basic"`, respuesta correcta | ✅ |
 | 21 preguntas en un minuto | `429` a partir de la 21.ª | `429` | ✅ |
 
+### Filtros, rate limiting y login (5 de diciembre de 2026)
+
+| Prueba | Esperado | Obtenido | ✔ |
+|--------|----------|----------|---|
+| `GET /events?city=Bilbao&date_from=2026-12-05&date_to=2026-12-07` | Solo conciertos de esos días | 10 conciertos, 0 fuera de rango | ✅ |
+| `GET /events?city=Bilbao&q=<artista>` | Solo conciertos de ese artista | Todos coinciden en artista o título | ✅ |
+| `date_from` posterior a `date_to` | `400` | `400` (la interfaz no lo permite: corrige «Hasta») | ✅ |
+| Interfaz: filtros de artista y fechas en la portada | Visibles, cambian la lista y la URL | Campo artista (espera 400 ms al escribir), Desde/Hasta, atajos y «Clear filters» | ✅ |
+| Tiempo de login: email inexistente vs contraseña incorrecta | Igual (no delata qué emails existen) | 71 ms vs 63 ms, ambos `401` «Credenciales incorrectas» (antes el inexistente respondía sin ejecutar bcrypt) | ✅ |
+| 5 fallos con la misma cuenta y luego la contraseña buena | `429` (cuenta bloqueada 15 min) | `429` + `Retry-After: 900` | ✅ |
+| Registro con contraseña de más de 72 bytes | `400` | `400` | ✅ |
+| 11 logins fallidos desde la misma IP (emails distintos) | `429` en el gateway a partir del 11.º | `429` «Demasiados intentos de login fallidos…» + `Retry-After: 900` | ✅ |
+| Cualquier petición a `/api` | Cabeceras `RateLimit-Limit` / `RateLimit-Remaining` | `RateLimit-Remaining` baja con cada petición | ✅ |
+
+> Los contadores viven en memoria: `docker compose restart gateway user_service` los reinicia (útil tras probar los bloqueos).
+
+### Mapa de la sala (5 de diciembre de 2026)
+
+| Prueba | Esperado | Obtenido | ✔ |
+|--------|----------|----------|---|
+| Concierto de Ticketmaster | Coordenadas exactas de Ticketmaster, sin llamar a Nominatim | `precision: venue` (WiZink Center, Calle de Goya 123) | ✅ |
+| «Bilboko Kafe Antzokia» (Kulturklik) | La sala, no el centro de Bilbao | Done Bikendi kalea 2, Bilbao | ✅ |
+| «Teatro Principal de Donostia (Antzoki Zaharra)» | Encontrada por el nombre en euskera | Kale Nagusia 3, San Sebastián | ✅ |
+| «Azkena», Bilbao (hay otro en Getxo) | El de Bilbao | Ibañez de Bilbao kalea 26, Bilbao | ✅ |
+| «Plaza de la Constitución (Donostia)» | La plaza, no la ciudad entera | Plaza de la Constitución | ✅ |
+| Sala «Por confirmar» | Zona de la ciudad, sin «cómo llegar» | `precision: city`, círculo sobre Bilbao + «Venue to be confirmed» | ✅ |
+| 40 salas con más conciertos de Kulturklik | La mayoría exactas | 32 exactas, 8 muestran la ciudad (ningún punto equivocado visto) | ✅ |
+| Segunda visita a la misma sala | Sin volver a llamar a Nominatim | Sale de `venue_locations` (~100 ms frente a 1–2 s la primera) | ✅ |
+| Interfaz: detalle del evento | Mapa interactivo con chincheta y popup, zoom, enlace a OSM | Captura correcta; Leaflet en un chunk aparte que solo se descarga en el detalle | ✅ |
+
 ### Prueba visual
 
 Web abierta en una ventana normal y otra de incógnito con dos cuentas distintas: cada una ve solo sus conciertos en **My concerts**.
@@ -84,6 +114,16 @@ $ub = @{name="Segundo"; email="segundo@test.com"; password="supersecret2"} | Con
 $b = Invoke-RestMethod -Method Post -Uri "$base/auth/register" -ContentType "application/json" -Body $ub
 $hB = @{Authorization = "Bearer $($b.token)"}
 Invoke-RestMethod -Uri "$base/users/me/favorites" -Headers $hB     # vacío
+
+# 6. Filtros por fecha y artista
+Invoke-RestMethod "$base/events?city=Bilbao&date_from=2026-12-05&date_to=2026-12-07"
+Invoke-RestMethod "$base/events?city=Bilbao&q=rock"
+
+# 7. Bloqueo por cuenta: 5 fallos y la 6.ª (aunque sea la buena) → 429
+1..6 | ForEach-Object {
+  try { Invoke-RestMethod -Method Post -Uri "$base/auth/login" -ContentType "application/json" -Body $wrong }
+  catch { $_.Exception.Response.StatusCode.value__ }
+}
 ```
 
 > **Nota PowerShell 5.1:** una respuesta vacía (`[]`) se muestra como nada, y `@(...).Count` puede dar 1 en vez de 0. Para contar bien: `@(Invoke-RestMethod ... | ForEach-Object { $_ }).Count`.

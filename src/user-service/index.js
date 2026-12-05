@@ -76,6 +76,7 @@ async function fetchEvent(eventId) {
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
 
 const MAX_INT = 2147483647; // máximo de una columna INTEGER de PostgreSQL
+const MAX_PASSWORD = 72; // límite de bcrypt
 
 const toEventId = (value) => {
   const id = Number(value);
@@ -92,7 +93,8 @@ function requireAuth(req, res, next) {
   const [scheme, token] = (req.headers.authorization ?? '').split(' ');
   if (scheme !== 'Bearer' || !token) return res.status(401).json({ error: 'Token requerido' });
   try {
-    req.auth = jwt.verify(token, JWT_SECRET);
+    // Algoritmo fijado: no se acepta un token firmado con otro (p. ej. "none").
+    req.auth = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     next();
   } catch {
     res.status(401).json({ error: 'Token inválido o caducado' });
@@ -118,6 +120,10 @@ app.post(
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Email no válido');
     if (password.length < 8) throw new HttpError(400, 'La contraseña debe tener al menos 8 caracteres');
+    // bcrypt solo usa los primeros 72 bytes: más largas, dos contraseñas distintas valdrían lo mismo.
+    if (Buffer.byteLength(password) > MAX_PASSWORD) {
+      throw new HttpError(400, `La contraseña no puede superar los ${MAX_PASSWORD} bytes`);
+    }
 
     const hash = await bcrypt.hash(password, 10);
     const { rows } = await pool.query(
@@ -132,17 +138,52 @@ app.post(
   }),
 );
 
+// Hash de relleno: si el email no existe se compara igualmente contra él, para que la respuesta tarde lo mismo
+// que con una contraseña incorrecta y no se pueda averiguar por el tiempo qué emails están registrados.
+const DUMMY_HASH = bcrypt.hashSync('zyntra-dummy-password', 10);
+
+// Freno por cuenta (además del límite por IP del gateway): tras LOGIN_MAX_FAILURES fallos seguidos con un email,
+// ese email queda bloqueado LOGIN_LOCK_MINUTES, aunque el atacante reparta los intentos entre muchas IPs.
+const LOGIN_MAX_FAILURES = Number(process.env.LOGIN_MAX_FAILURES ?? 5);
+const LOGIN_LOCK_MS = Number(process.env.LOGIN_LOCK_MINUTES ?? 15) * 60_000;
+const failures = new Map(); // email -> { count, first }
+
+const loginLocked = (email) => {
+  const f = failures.get(email);
+  if (f && Date.now() - f.first >= LOGIN_LOCK_MS) failures.delete(email);
+  return (failures.get(email)?.count ?? 0) >= LOGIN_MAX_FAILURES;
+};
+const recordFailure = (email) => {
+  const f = failures.get(email);
+  if (f && Date.now() - f.first < LOGIN_LOCK_MS) f.count += 1;
+  else failures.set(email, { count: 1, first: Date.now() });
+};
+setInterval(() => {
+  for (const [email, f] of failures) if (Date.now() - f.first >= LOGIN_LOCK_MS) failures.delete(email);
+}, 60_000).unref();
+
 app.post(
   '/auth/login',
   route(async (req, res) => {
     const { email, password } = req.body ?? {};
     if (!isText(email) || !isText(password)) throw new HttpError(400, 'email y password son obligatorios');
+    if (Buffer.byteLength(password) > MAX_PASSWORD) throw new HttpError(401, 'Credenciales incorrectas');
 
-    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [email.trim().toLowerCase()]);
+    const key = email.trim().toLowerCase();
+    if (loginLocked(key)) {
+      res.setHeader('Retry-After', Math.ceil(LOGIN_LOCK_MS / 1000));
+      throw new HttpError(429, 'Demasiados intentos fallidos con esta cuenta; vuelve a probar en unos minutos');
+    }
+
+    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [key]);
     const user = rows[0];
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+    // Siempre se ejecuta bcrypt (tiempo constante exista o no el usuario).
+    const valid = await bcrypt.compare(password, user?.password_hash ?? DUMMY_HASH);
+    if (!user || !valid) {
+      recordFailure(key);
       throw new HttpError(401, 'Credenciales incorrectas');
     }
+    failures.delete(key);
     res.json({ token: signToken(user), user: publicUser(user) });
   }),
 );

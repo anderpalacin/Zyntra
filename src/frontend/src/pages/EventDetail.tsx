@@ -1,13 +1,16 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Heart, Mic } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Heart, MapPin, Mic, Navigation } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { formatDate, formatPrice } from '../format';
 import { fallbackArtistName, findLineup, type LineupEntry } from '../artistMatch';
 import { useGoBack } from '../navigation';
 import { ArtistAvatar } from '../components/ArtistAvatar';
-import type { ArtistCandidate, ConcertEvent } from '../types';
+import type { ArtistCandidate, ConcertEvent, VenueLocation } from '../types';
+
+// Leaflet solo se descarga al abrir un concierto.
+const VenueMap = lazy(() => import('../components/VenueMap'));
 
 export function EventDetail() {
   const id = Number(useParams().id);
@@ -20,6 +23,20 @@ export function EventDetail() {
   const [saving, setSaving] = useState(false);
   // Artistas del cartel encontrados en MusicBrainz (null mientras se buscan).
   const [lineup, setLineup] = useState<LineupEntry[] | null>(null);
+  // Ubicación de la sala para el mapa: undefined = cargando, null = no disponible (no se muestra el mapa).
+  const [location, setLocation] = useState<VenueLocation | null | undefined>(undefined);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLocation(undefined);
+    api
+      .eventLocation(id)
+      .then((l) => !cancelled && setLocation(l))
+      .catch(() => !cancelled && setLocation(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -79,6 +96,7 @@ export function EventDetail() {
   if (!event) return <p className="muted">Loading…</p>;
 
   const price = formatPrice(event.price);
+  const venueTbc = /^(por confirmar|tba|tbc)$/i.test(event.venue.trim());
   const cityQuery = `?city=${encodeURIComponent(event.city)}`;
   const artistHref = (artist: ArtistCandidate) => `/artists/${artist.mbid}${cityQuery}`;
   const mainArtist = lineup?.[0]?.artist ?? null;
@@ -109,6 +127,49 @@ export function EventDetail() {
         <dt>Price</dt>
         <dd className="num">{price ? (event.price === 0 ? price : `from ${price}`) : 'See ticket site'}</dd>
       </dl>
+      {location !== null && (
+        <section className="venue" aria-label="Venue">
+          <h2>
+            <MapPin size={20} aria-hidden="true" /> {venueTbc ? 'Venue to be confirmed' : event.venue}
+          </h2>
+          <p className="muted small">
+            {location?.precision === 'city'
+              ? venueTbc
+                ? `Showing ${event.city}`
+                : `${event.city} · this venue isn't on the map yet, showing the city`
+              : (location?.address ?? event.city)}
+          </p>
+          {location ? (
+            <Suspense fallback={<div className="venue-map venue-map-loading" aria-hidden="true" />}>
+              <VenueMap location={location} />
+            </Suspense>
+          ) : (
+            <div className="venue-map venue-map-loading" aria-label="Loading map" />
+          )}
+          {location && (
+            <div className="venue-links">
+              {location.precision === 'venue' && (
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${location.latitude},${location.longitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="button secondary"
+                >
+                  <Navigation size={17} aria-hidden="true" /> Get directions
+                </a>
+              )}
+              <a
+                href={`https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=${location.precision === 'venue' ? 17 : 13}/${location.latitude}/${location.longitude}`}
+                target="_blank"
+                rel="noreferrer"
+                className="button ghost"
+              >
+                View on OpenStreetMap <ArrowUpRight size={17} aria-hidden="true" />
+              </a>
+            </div>
+          )}
+        </section>
+      )}
       {lineup && lineup.length > 0 && (
         <section className="lineup" aria-label="Artists">
           <h2>{lineup.length > 1 ? 'Artists' : 'Artist'}</h2>

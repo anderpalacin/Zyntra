@@ -5,13 +5,16 @@ Aplicación web para descubrir conciertos en España, guardarlos y organizar tu 
 ## Funcionalidades
 
 - 🔎 Buscar conciertos por ciudad (datos reales de Ticketmaster, con imagen y enlace de entradas)
+- 🗓️ Filtrar la lista por **artista** y por **fechas** (desde/hasta o atajos: este finde, 7 días, este mes, mes que viene); los filtros van en la URL, así que se pueden compartir y respetan el botón «atrás»
 - 👤 Registro e inicio de sesión con JWT
 - ♡ Guardar conciertos en favoritos
 - 📅 Añadirlos a tu agenda personal (*My concerts*)
 - 📍 **Todos los conciertos de Bilbao y Euskadi**: además de Ticketmaster, la agenda abierta del Gobierno Vasco (Kulturklik), sin duplicados. Portada con buscador de ciudades (Bilbao por defecto) y buscador de artistas por separado
 - 🎤 **Artistas**: buscas un grupo y ves sus próximas fechas y todos los conciertos que ha dado en tu ciudad (Bilbao por defecto, se puede cambiar), con setlists y canciones más tocadas
 - ✨ **Asistente con IA**: escribes «algo de rock en Bilbao este mes» y te devuelve conciertos (un LLM —Gemini o Claude— interpreta la frase)
+- 🗺️ **Mapa interactivo de la sala** en el detalle del concierto (Leaflet + OpenStreetMap, sin clave de API), con «cómo llegar»
 - 🛟 Caché: si Ticketmaster no responde, se sirven los últimos datos guardados
+- 🔒 Seguridad: rate limiting en el gateway, login protegido contra fuerza bruta y enumeración de usuarios (ver [Seguridad](#seguridad))
 
 ## Arquitectura
 
@@ -126,6 +129,7 @@ Variables de entorno de cada servicio:
 | event-service | `DEFAULT_CITY` | `Bilbao` |
 | event-service | `KULTURKLIK` | `on` (`off` para desactivarlo) |
 | event-service | `KULTURKLIK_SYNC_HOURS` | `6` |
+| event-service | `NOMINATIM_USER_AGENT` | el de MusicBrainz (Nominatim pide un User-Agent que identifique la app) |
 | assistant-service | `GEMINI_API_KEY` | *(vacía → prueba Claude; sin ninguna, intérprete básico)* |
 | assistant-service | `GEMINI_MODEL` | `gemini-flash-lite-latest` |
 | assistant-service | `ANTHROPIC_API_KEY` | *(vacía)* |
@@ -133,6 +137,10 @@ Variables de entorno de cada servicio:
 | assistant-service | `EVENT_SERVICE_URL` | `http://127.0.0.1:8000` |
 | assistant-service | `ASSISTANT_RATE_LIMIT` | `20` preguntas/minuto por IP |
 | gateway | `PORT` | `3000` |
+| gateway | `RATE_LIMIT_PER_MINUTE` | `300` peticiones/minuto por IP (toda la API) |
+| gateway | `LOGIN_MAX_FAILURES` | `10` logins fallidos por IP cada 15 min |
+| gateway | `REGISTER_MAX_PER_HOUR` | `10` registros por IP y hora |
+| user-service | `LOGIN_MAX_FAILURES` / `LOGIN_LOCK_MINUTES` | `5` fallos seguidos por cuenta → bloqueo de `15` min |
 | gateway | `EVENT_SERVICE_URL` / `USER_SERVICE_URL` / `ASSISTANT_SERVICE_URL` | `http://127.0.0.1:8000` / `:4000` / `:8001` |
 | frontend | `GATEWAY_URL` | `http://localhost:3000` |
 
@@ -144,6 +152,7 @@ Todas las rutas van a través del gateway con el prefijo `/api`.
 |--------|------|------|-------------|
 | `GET` | `/api/events?city=&q=&genre=&date_from=&date_to=&limit=&offset=` | — | Lista conciertos (fechas `YYYY-MM-DD`, incluidas) |
 | `GET` | `/api/events/:id` | — | Detalle de un concierto |
+| `GET` | `/api/events/:id/location` | — | Coordenadas de la sala para el mapa → `{latitude, longitude, precision: venue\|city, venue, city, address}` |
 | `GET` | `/api/events/cities?q=` | — | Ciudades con conciertos próximos y cuántos hay |
 | `GET` | `/api/artists/search?q=` | — | Candidatos de MusicBrainz con desambiguación |
 | `GET` | `/api/artists/:mbid?city=Bilbao` | — | Ficha: datos, próximos conciertos (en la ciudad y resto de gira) e historial en la ciudad |
@@ -171,6 +180,27 @@ Gobierno Vasco (`api.euskadi.eus/culture/events/v1.0`, sin clave): unos 1.200 co
   fuentes (mismo día, misma ciudad y nombre parecido; gana Ticketmaster, que trae imagen y género).
 - Las ciudades se buscan sin tildes y con su nombre en euskera: «Bilbo», «Donostia», «Gasteiz», «Iruña».
 - Limitación: Kulturklik no da el género, así que una búsqueda por estilo («rock») solo encuentra los de Ticketmaster.
+
+## Mapa de la sala
+
+El detalle de cada concierto muestra un mapa interactivo de la sala con **Leaflet** y las teselas de
+**OpenStreetMap**: no hace falta ninguna clave de API ni cuenta. Leaflet se carga solo al abrir un concierto
+(`lazy()`), así que no pesa en la portada.
+
+De dónde salen las coordenadas (`GET /events/:id/location`):
+
+1. **Ticketmaster** ya trae la posición exacta de la sala (`venue.location`): se guarda con el concierto.
+2. **Kulturklik** solo trae la del municipio, así que la sala se busca en **Nominatim**, el geocodificador de
+   OpenStreetMap, **dentro de un recuadro alrededor del municipio** (da igual que se llame Donostia o San Sebastián).
+   Se prueban variantes del nombre: «Bilboko Kafe Antzokia» → «Kafe Antzokia», «Santana 27 - Fever» → «Santana 27»,
+   el nombre entre paréntesis («Teatro Principal (Antzoki Zaharra)»), sin el tipo («Auditorio Baluarte» → «Baluarte»).
+   De los candidatos se queda el primero que esté **en el mismo municipio** (hay un «Azkena» en Getxo y otro en
+   Bilbao) y nunca un barrio o municipio entero.
+3. Cada sala se busca **una sola vez** y queda en la tabla `venue_locations` (también las que no se encuentran),
+   respetando la política de uso de Nominatim (1 petición/s, User-Agent propio, guardar resultados).
+4. Si la sala no aparece o está «Por confirmar», el mapa marca la zona de la ciudad y lo dice, sin inventar un punto.
+
+Con las 40 salas con más conciertos de Kulturklik: 32 se localizan exactamente y 8 muestran la ciudad.
 
 ## Artistas
 
@@ -207,6 +237,27 @@ Admite preguntas de seguimiento: tras «rock en Madrid este finde», «¿y en Ba
 Robustez: sin clave de LLM, o si el LLM falla o rechaza la petición, el servicio usa un intérprete de reglas
 (ciudades, estilos y expresiones de fecha habituales), así que la demo nunca se queda sin respuesta. La interfaz
 indica qué motor respondió. Hay un límite de 20 preguntas por minuto y por IP para no disparar el gasto.
+
+## Seguridad
+
+Defensa en capas: cada capa para un ataque distinto, y si una falla la siguiente sigue protegiendo.
+
+| Capa | Qué hace | Contra qué |
+|------|----------|-----------|
+| **nginx** | Única puerta expuesta (`:8080`); añade la IP real del cliente en `X-Forwarded-For` | Acceso directo a los microservicios (no publican puertos) |
+| **Gateway: rate limiting general** | 300 peticiones/min por IP en toda la `/api` → `429` + `Retry-After` | Scraping, bucles, abuso que tumbe el servicio o gaste la cuota de Ticketmaster |
+| **Gateway: login** | 10 logins **fallidos** por IP cada 15 min (los correctos no cuentan) | Fuerza bruta / *password spraying* desde una IP |
+| **Gateway: registro** | 10 registros por IP y hora | Creación masiva de cuentas |
+| **User Service: bloqueo por cuenta** | 5 fallos seguidos con un email → esa cuenta no admite login 15 min (`429`); un login correcto reinicia el contador | Fuerza bruta **distribuida** (muchas IPs contra una cuenta), que el límite por IP no ve |
+| **User Service: tiempo constante** | Si el email no existe se compara igualmente con un hash de relleno, y el mensaje es siempre «Credenciales incorrectas» | **Enumeración de usuarios**: antes, un email inexistente respondía ~100 ms antes (no se ejecutaba bcrypt) y delataba qué emails estaban registrados |
+| **User Service: contraseñas** | bcrypt (coste 10), mínimo 8 caracteres, máximo 72 bytes (lo que usa bcrypt; más allá, dos contraseñas distintas valdrían lo mismo) | Robo de la BD, contraseñas truncadas |
+| **User Service: JWT** | Firma HS256 con secreto obligatorio (el servicio no arranca sin `JWT_SECRET`), algoritmo fijado al verificar, caducidad 7 días | Tokens falsificados o con `alg: none` |
+| **Assistant Service** | 20 preguntas/min por IP | Gasto del LLM |
+| **Frontend** | Redirección tras login solo a rutas internas (`?next=/...`) | *Open redirect* / phishing |
+
+Los contadores están en memoria: valen para una instancia de cada servicio (la arquitectura actual). Para escalar a
+varias réplicas se moverían a Redis. El bloqueo por cuenta tiene un coste conocido: alguien podría bloquear 15 min la
+cuenta de otro fallando a propósito; se acepta porque es temporal y frena por completo la fuerza bruta.
 
 ## Pruebas
 

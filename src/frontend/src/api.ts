@@ -10,6 +10,7 @@ import type {
   FavoriteStatus,
   SearchFilters,
   User,
+  VenueLocation,
 } from './types';
 
 export class ApiError extends Error {
@@ -45,16 +46,19 @@ async function request<T>(path: string, { method = 'GET', body, token }: Request
 }
 
 export const api = {
-  events: (params: { city?: string; q?: string; limit?: number; offset?: number } = {}) => {
+  events: (params: { city?: string; q?: string; date_from?: string; date_to?: string; limit?: number; offset?: number } = {}) => {
     const qs = new URLSearchParams();
     if (params.city) qs.set('city', params.city);
     if (params.q) qs.set('q', params.q);
+    if (params.date_from) qs.set('date_from', params.date_from);
+    if (params.date_to) qs.set('date_to', params.date_to);
     if (params.limit) qs.set('limit', String(params.limit));
     if (params.offset) qs.set('offset', String(params.offset));
     const query = qs.toString();
     return request<ConcertEvent[]>(`/events${query ? `?${query}` : ''}`);
   },
   event: (id: number) => request<ConcertEvent>(`/events/${id}`),
+  eventLocation: (id: number) => request<VenueLocation>(`/events/${id}/location`),
 
   cities: () => request<CityCount[]>('/events/cities?limit=100'),
   searchArtists: (q: string) => request<ArtistCandidate[]>(`/artists/search?q=${encodeURIComponent(q)}`),

@@ -12,6 +12,15 @@ export interface ConcertEvent {
   source?: string;
 }
 
+export interface VenueLocation {
+  latitude: number;
+  longitude: number;
+  precision: 'venue' | 'city'; // 'city': no se encontró la sala, el mapa muestra la ciudad
+  venue: string;
+  city: string;
+  address: string | null;
+}
+
 export interface User {
   id: number;
   name: string;
