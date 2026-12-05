@@ -6,7 +6,7 @@ Aplicación web para descubrir conciertos en España, guardarlos y organizar tu 
 
 - 🔎 Buscar conciertos por ciudad (datos reales de Ticketmaster, con imagen y enlace de entradas)
 - 🗓️ Filtrar la lista por **artista** y por **fechas** (desde/hasta o atajos: este finde, 7 días, este mes, mes que viene); los filtros van en la URL, así que se pueden compartir y respetan el botón «atrás»
-- 👤 Registro e inicio de sesión con JWT
+- 👤 Registro e inicio de sesión con JWT; **perfil** para cambiar el nombre y la contraseña, cerrar sesión en todos los dispositivos y borrar la cuenta
 - ♡ Guardar conciertos en favoritos
 - 📅 Añadirlos a tu agenda personal (*My concerts*)
 - 📍 **Todos los conciertos de Bilbao y Euskadi**: además de Ticketmaster, la agenda abierta del Gobierno Vasco (Kulturklik), sin duplicados. Portada con buscador de ciudades (Bilbao por defecto) y buscador de artistas por separado
@@ -159,6 +159,10 @@ Todas las rutas van a través del gateway con el prefijo `/api`.
 | `POST` | `/api/auth/register` | — | Registro `{name, email, password}` → `{token, user}` |
 | `POST` | `/api/auth/login` | — | Login `{email, password}` → `{token, user}` |
 | `GET` | `/api/users/me` | ✔ | Perfil del usuario |
+| `PATCH` | `/api/users/me` | ✔ | Cambiar el nombre `{name}` → `{token, user}` |
+| `PUT` | `/api/users/me/password` | ✔ | Cambiar la contraseña `{current_password, new_password}` → `{token, user}`; cierra las demás sesiones |
+| `POST` | `/api/users/me/logout-all` | ✔ | Cerrar sesión en todos los dispositivos |
+| `DELETE` | `/api/users/me` | ✔ | Borrar la cuenta y sus favoritos `{password}` |
 | `GET` | `/api/users/me/favorites` | ✔ | Favoritos del usuario |
 | `POST` | `/api/users/me/favorites` | ✔ | Añadir `{event_id, status?}` (`saved` \| `planned`) |
 | `PATCH` | `/api/users/me/favorites/:eventId` | ✔ | Cambiar `{status}` |
@@ -252,6 +256,9 @@ Defensa en capas: cada capa para un ataque distinto, y si una falla la siguiente
 | **User Service: tiempo constante** | Si el email no existe se compara igualmente con un hash de relleno, y el mensaje es siempre «Credenciales incorrectas» | **Enumeración de usuarios**: antes, un email inexistente respondía ~100 ms antes (no se ejecutaba bcrypt) y delataba qué emails estaban registrados |
 | **User Service: contraseñas** | bcrypt (coste 10), mínimo 8 caracteres, máximo 72 bytes (lo que usa bcrypt; más allá, dos contraseñas distintas valdrían lo mismo) | Robo de la BD, contraseñas truncadas |
 | **User Service: JWT** | Firma HS256 con secreto obligatorio (el servicio no arranca sin `JWT_SECRET`), algoritmo fijado al verificar, caducidad 7 días | Tokens falsificados o con `alg: none` |
+| **User Service: revocar sesiones** | El token lleva la versión de sesión del usuario (`ver`); cambiar la contraseña o «Log out of all devices» la incrementa y todos los tokens anteriores dan `401`. Una cuenta borrada tampoco acepta sus tokens | Un JWT robado seguiría valiendo hasta caducar (7 días) |
+| **User Service: acciones sensibles** | Cambiar la contraseña o borrar la cuenta pide la contraseña actual (`403` si no es), y los fallos cuentan para el bloqueo por cuenta | Alguien con el móvil desbloqueado o un token robado no puede quedarse la cuenta ni borrarla |
+| **Frontend: sesión** | Cualquier `401` con token cierra la sesión y avisa en el login; cerrar sesión en una pestaña la cierra en las demás | Interfaz «con sesión» que ya no vale |
 | **Assistant Service** | 20 preguntas/min por IP | Gasto del LLM |
 | **Frontend** | Redirección tras login solo a rutas internas (`?next=/...`) | *Open redirect* / phishing |
 

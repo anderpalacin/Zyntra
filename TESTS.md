@@ -77,6 +77,23 @@
 | Segunda visita a la misma sala | Sin volver a llamar a Nominatim | Sale de `venue_locations` (~100 ms frente a 1–2 s la primera) | ✅ |
 | Interfaz: detalle del evento | Mapa interactivo con chincheta y popup, zoom, enlace a OSM | Captura correcta; Leaflet en un chunk aparte que solo se descarga en el detalle | ✅ |
 
+### Perfil y sesiones (5 de diciembre de 2026)
+
+| Prueba | Esperado | Obtenido | ✔ |
+|--------|----------|----------|---|
+| `PATCH /users/me` con `"  Ander P.  "` | Nombre cambiado (sin espacios) + token nuevo | `200`, `Ander P.` | ✅ |
+| Nombre vacío / de 101 caracteres | `400` | `400` / `400` | ✅ |
+| Cambiar contraseña con la actual mal | `403` | `403` | ✅ |
+| Contraseña nueva corta / igual a la actual | `400` | `400` / `400` | ✅ |
+| Cambiar contraseña bien | `200` + token nuevo | `200` | ✅ |
+| Tras cambiarla: token viejo, token de otro dispositivo, token nuevo | `401`, `401`, `200` | `401`, `401`, `200` | ✅ |
+| Login con la contraseña vieja / la nueva | `401` / `200` | `401` / `200` | ✅ |
+| `POST /users/me/logout-all` | Todos los tokens dejan de valer | `204`; los dos tokens activos → `401` | ✅ |
+| Borrar cuenta sin contraseña / con una mala | `403` | `403` / `403` | ✅ |
+| Borrar cuenta con la contraseña | Cuenta y favoritos borrados | `204`; su token → `401`; login → `401`; 0 favoritos huérfanos | ✅ |
+| 6 intentos de cambiar la contraseña con la actual mal | Bloqueo por cuenta | `403` ×5 y luego `429` | ✅ |
+| Interfaz `/profile` | Nombre, contraseña (con «mostrar»), sesiones y borrar cuenta con confirmación | Captura correcta; el nombre del menú enlaza al perfil | ✅ |
+
 ### Prueba visual
 
 Web abierta en una ventana normal y otra de incógnito con dos cuentas distintas: cada una ve solo sus conciertos en **My concerts**.

@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth';
+import { PasswordInput } from '../components/PasswordInput';
 
 export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
-  const { login, register } = useAuth();
+  const { user, login, register, notice } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = params.get('next');
@@ -34,10 +35,18 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
 
   const isRegister = mode === 'register';
 
+  // Ya con sesión iniciada (p. ej. al volver atrás tras el login): directamente a donde iba.
+  if (user && !busy) return <Navigate to={target} replace />;
+
   return (
     <div className="auth">
       <h1>{isRegister ? 'Create account' : 'Log in'}</h1>
-      {next && <p className="muted">Log in or create an account to save concerts.</p>}
+      {notice && !isRegister && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+      {next && !notice && <p className="muted">Log in or create an account to save concerts.</p>}
       <form onSubmit={onSubmit} className="form">
         {isRegister && (
           <label>
@@ -47,20 +56,28 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         )}
         <label>
           Email
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
-        </label>
-        <label>
-          Password
           <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             required
-            minLength={isRegister ? 8 : undefined}
-            autoComplete={isRegister ? 'new-password' : 'current-password'}
+            autoComplete={isRegister ? 'email' : 'username'}
+            autoFocus={!isRegister}
           />
         </label>
-        {error && <p className="error">{error}</p>}
+        <PasswordInput
+          label="Password"
+          value={password}
+          onChange={setPassword}
+          minLength={isRegister ? 8 : undefined}
+          autoComplete={isRegister ? 'new-password' : 'current-password'}
+          hint={isRegister ? 'At least 8 characters.' : undefined}
+        />
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
         <button type="submit" disabled={busy}>
           {busy ? 'Please wait…' : isRegister ? 'Sign up' : 'Log in'}
         </button>

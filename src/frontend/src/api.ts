@@ -19,6 +19,8 @@ export class ApiError extends Error {
   }
 }
 
+export const SESSION_EXPIRED = 'zyntra:session-expired';
+
 interface RequestOptions {
   method?: string;
   body?: unknown;
@@ -38,6 +40,9 @@ async function request<T>(path: string, { method = 'GET', body, token }: Request
   if (res.status === 204) return undefined as T;
 
   const data = await res.json().catch(() => null);
+  // Con token y 401: la sesión ya no vale (caducada, contraseña cambiada en otro sitio, cuenta borrada).
+  // AuthProvider lo escucha y cierra la sesión.
+  if (res.status === 401 && token) window.dispatchEvent(new Event(SESSION_EXPIRED));
   if (!res.ok) {
     const message = data?.error ?? data?.detail ?? `Request failed (${res.status})`;
     throw new ApiError(res.status, typeof message === 'string' ? message : 'Request failed');
@@ -77,6 +82,17 @@ export const api = {
   login: (email: string, password: string) =>
     request<AuthResponse>('/auth/login', { method: 'POST', body: { email, password } }),
   me: (token: string) => request<User>('/users/me', { token }),
+  updateName: (token: string, name: string) =>
+    request<AuthResponse>('/users/me', { method: 'PATCH', token, body: { name } }),
+  changePassword: (token: string, currentPassword: string, newPassword: string) =>
+    request<AuthResponse>('/users/me/password', {
+      method: 'PUT',
+      token,
+      body: { current_password: currentPassword, new_password: newPassword },
+    }),
+  logoutAll: (token: string) => request<void>('/users/me/logout-all', { method: 'POST', token }),
+  deleteAccount: (token: string, password: string) =>
+    request<void>('/users/me', { method: 'DELETE', token, body: { password } }),
 
   favorites: (token: string) => request<Favorite[]>('/users/me/favorites', { token }),
   addFavorite: (token: string, eventId: number, status: FavoriteStatus = 'saved') =>

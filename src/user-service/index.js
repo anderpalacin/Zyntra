@@ -43,12 +43,17 @@ async function initDb() {
     )
   `);
   await pool.query('DROP TABLE IF EXISTS saved_events'); // tabla de una versión anterior
+  // Versión de las sesiones: va dentro del JWT. Al cambiar la contraseña o cerrar todas las sesiones se incrementa
+  // y los tokens emitidos antes dejan de valer (un JWT por sí solo no se puede revocar hasta que caduca).
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0');
 }
 
 const publicUser = ({ id, name, email, created_at }) => ({ id, name, email, createdAt: created_at });
 const publicFavorite = ({ event_id, status, event, created_at }) => ({ event_id, status, event, created_at });
 const signToken = (user) =>
-  jwt.sign({ sub: String(user.id), email: user.email, name: user.name }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  jwt.sign({ sub: String(user.id), email: user.email, name: user.name, ver: user.token_version ?? 0 }, JWT_SECRET, {
+    expiresIn: JWT_EXPIRES_IN,
+  });
 
 const EVENT_FIELDS = ['id', 'name', 'artist', 'venue', 'city', 'date', 'price', 'image_url', 'url'];
 const pickEvent = (e) => Object.fromEntries(EVENT_FIELDS.map((k) => [k, e?.[k] ?? null]));
@@ -89,15 +94,24 @@ const toStatus = (value) => {
   return value;
 };
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const [scheme, token] = (req.headers.authorization ?? '').split(' ');
   if (scheme !== 'Bearer' || !token) return res.status(401).json({ error: 'Token requerido' });
   try {
     // Algoritmo fijado: no se acepta un token firmado con otro (p. ej. "none").
     req.auth = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-    next();
   } catch {
-    res.status(401).json({ error: 'Token inválido o caducado' });
+    return res.status(401).json({ error: 'Token inválido o caducado' });
+  }
+  try {
+    // La cuenta tiene que seguir existiendo y el token ser de la versión de sesión actual.
+    const { rows } = await pool.query('SELECT token_version FROM users WHERE id = $1', [req.auth.sub]);
+    if (!rows.length || rows[0].token_version !== (req.auth.ver ?? 0)) {
+      return res.status(401).json({ error: 'La sesión ya no es válida; vuelve a iniciar sesión' });
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
 }
 
@@ -129,7 +143,7 @@ app.post(
     const { rows } = await pool.query(
       `INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3)
        ON CONFLICT (email) DO NOTHING RETURNING *`,
-      [name.trim(), email.trim().toLowerCase(), hash],
+      [validName(name), email.trim().toLowerCase(), hash],
     );
     if (!rows.length) throw new HttpError(409, 'Ese email ya está registrado');
 
@@ -197,6 +211,90 @@ app.get(
     const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.auth.sub]);
     if (!rows.length) throw new HttpError(404, 'Usuario no encontrado');
     res.json(publicUser(rows[0]));
+  }),
+);
+
+const validName = (name) => {
+  if (!isText(name)) throw new HttpError(400, 'El nombre es obligatorio');
+  if (name.trim().length > 100) throw new HttpError(400, 'El nombre no puede superar los 100 caracteres');
+  return name.trim();
+};
+
+const validNewPassword = (password) => {
+  if (!isText(password) || password.length < 8) throw new HttpError(400, 'La contraseña debe tener al menos 8 caracteres');
+  if (Buffer.byteLength(password) > MAX_PASSWORD) {
+    throw new HttpError(400, `La contraseña no puede superar los ${MAX_PASSWORD} bytes`);
+  }
+  return password;
+};
+
+// Para cambiar la contraseña o borrar la cuenta se pide la contraseña actual (un token robado no basta).
+// Los fallos cuentan para el mismo bloqueo por cuenta que el login.
+async function checkPassword(userId, password) {
+  const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+  const user = rows[0];
+  if (!user) throw new HttpError(404, 'Usuario no encontrado');
+  if (loginLocked(user.email)) throw new HttpError(429, 'Demasiados intentos fallidos con esta cuenta; vuelve a probar en unos minutos');
+  const ok = isText(password) && Buffer.byteLength(password) <= MAX_PASSWORD && (await bcrypt.compare(password, user.password_hash));
+  if (!ok) {
+    recordFailure(user.email);
+    throw new HttpError(403, 'La contraseña actual no es correcta');
+  }
+  failures.delete(user.email);
+  return user;
+}
+
+// Cambiar el nombre: { name }
+app.patch(
+  '/users/me',
+  requireAuth,
+  route(async (req, res) => {
+    const name = validName(req.body?.name);
+    const { rows } = await pool.query('UPDATE users SET name = $2 WHERE id = $1 RETURNING *', [req.auth.sub, name]);
+    if (!rows.length) throw new HttpError(404, 'Usuario no encontrado');
+    // Token nuevo: lleva el nombre dentro.
+    res.json({ token: signToken(rows[0]), user: publicUser(rows[0]) });
+  }),
+);
+
+// Cambiar la contraseña: { current_password, new_password }. Cierra el resto de sesiones y devuelve un token nuevo.
+app.put(
+  '/users/me/password',
+  requireAuth,
+  route(async (req, res) => {
+    const newPassword = validNewPassword(req.body?.new_password);
+    const user = await checkPassword(req.auth.sub, req.body?.current_password);
+    if (await bcrypt.compare(newPassword, user.password_hash)) {
+      throw new HttpError(400, 'La contraseña nueva tiene que ser distinta de la actual');
+    }
+    const hash = await bcrypt.hash(newPassword, 10);
+    const { rows } = await pool.query(
+      'UPDATE users SET password_hash = $2, token_version = token_version + 1 WHERE id = $1 RETURNING *',
+      [user.id, hash],
+    );
+    res.json({ token: signToken(rows[0]), user: publicUser(rows[0]) });
+  }),
+);
+
+// Cerrar sesión en todos los dispositivos (también en este).
+app.post(
+  '/users/me/logout-all',
+  requireAuth,
+  route(async (req, res) => {
+    await pool.query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [req.auth.sub]);
+    res.status(204).end();
+  }),
+);
+
+// Borrar la cuenta: { password }. Sus favoritos se borran con ella (ON DELETE CASCADE).
+app.delete(
+  '/users/me',
+  requireAuth,
+  route(async (req, res) => {
+    const user = await checkPassword(req.auth.sub, req.body?.password);
+    await pool.query('DELETE FROM users WHERE id = $1', [user.id]);
+    failures.delete(user.email);
+    res.status(204).end();
   }),
 );
 

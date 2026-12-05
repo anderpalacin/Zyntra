@@ -172,6 +172,11 @@ export function Home() {
 
   return (
     <>
+      {params.get('account') === 'deleted' && (
+        <p className="notice" role="status">
+          Your account and saved concerts have been deleted. Thanks for using Zyntra.
+        </p>
+      )}
       <section className="hero">
         <h1>Find your next concert</h1>
 

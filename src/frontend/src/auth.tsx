@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, ApiError } from './api';
+import { api, ApiError, SESSION_EXPIRED } from './api';
 import type { AuthResponse, User } from './types';
 
 const TOKEN_KEY = 'zyntra_token';
@@ -28,6 +28,12 @@ interface AuthState {
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => void;
+  updateName: (name: string) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  logoutAll: () => Promise<void>;
+  deleteAccount: (password: string) => Promise<void>;
+  /** Mensaje para la página de login cuando la sesión se cerró sola. */
+  notice: string | null;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -37,10 +43,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(() => readToken() !== null);
 
+  const [notice, setNotice] = useState<string | null>(null);
+
   const logout = useCallback(() => {
     writeToken(null);
     setToken(null);
     setUser(null);
+  }, []);
+
+  // Cualquier petición con token que reciba 401 cierra la sesión (ver api.ts).
+  useEffect(() => {
+    const onExpired = () => {
+      if (!readToken()) return;
+      logout();
+      setNotice('Your session has ended. Please log in again.');
+    };
+    window.addEventListener(SESSION_EXPIRED, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED, onExpired);
+  }, [logout]);
+
+  // Otra pestaña cerró o abrió sesión: esta la sigue.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== TOKEN_KEY) return;
+      setToken(e.newValue);
+      setUser(null);
+      if (!e.newValue) setLoading(false);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   // Al recargar, recupera el usuario a partir del token guardado.
@@ -64,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     writeToken(res.token);
     setToken(res.token);
     setUser(res.user);
+    setNotice(null);
   }, []);
 
   const value = useMemo<AuthState>(
@@ -74,8 +106,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login: async (email, password) => accept(await api.login(email, password)),
       register: async (name, email, password) => accept(await api.register(name, email, password)),
       logout,
+      notice,
+      updateName: async (name) => accept(await api.updateName(token!, name)),
+      changePassword: async (current, next) => accept(await api.changePassword(token!, current, next)),
+      logoutAll: async () => {
+        await api.logoutAll(token!);
+        logout();
+      },
+      deleteAccount: async (password) => {
+        await api.deleteAccount(token!, password);
+        logout();
+      },
     }),
-    [user, token, loading, accept, logout],
+    [user, token, loading, notice, accept, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
