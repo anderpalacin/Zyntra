@@ -8,7 +8,7 @@
 
 ## Tests automáticos (7 de diciembre de 2026)
 
-Además de las pruebas manuales de abajo, hay dos baterías que se ejecutan sin Docker, sin base de datos y sin red,
+Además de las pruebas manuales de abajo, hay tres baterías que se ejecutan sin Docker, sin base de datos y sin red,
 en menos de un segundo cada una:
 
 ```powershell
@@ -26,7 +26,9 @@ npm test
 |---------|---------|---------------|-----------|
 | pytest | `tests/test_ticketmaster.py` | Evento completo → fila de la tabla; hora UTC o local de Madrid; eventos sin fecha o ciudad descartados; campos opcionales a `None`; coordenadas no válidas; textos recortados; género (`Rock / Indie Rock`, sin `Undefined`/`Other`); imagen 16:9 más ancha; parámetros de la petición y sin repetidos (`httpx.get` simulado) | 17 ✅ |
 | pytest | `tests/test_events_logic.py` | `merge_events` (mismo concierto en Ticketmaster y Kulturklik), perfil de gustos y puntuación de recomendaciones (artista > género > ciudad, artista en el título de Kulturklik, nada en común → no se recomienda) | 7 ✅ |
+| pytest | `tests/test_retry.py` | Reintentos de MusicBrainz y setlist.fm: 429 y 5xx (500, 502, 503, 504) y cortes de red se reintentan hasta 3 veces con espera creciente (0,5 s y 1 s) o la de `Retry-After` (máx. 3 s); 400/401/403 no se reintentan; 404 = sin resultados | 12 ✅ |
 | node:test | `test/auth.test.js` | Registro (201, email en minúsculas, hash guardado, 409 repetido, 400 por campos, email, contraseña corta o > 72 bytes, tipos y JSON roto); login (token, mismo 401 para contraseña mala y email inexistente, bloqueo tras 5 fallos con `Retry-After`); tokens (válido, sin token, basura, caducado, `alg: none`, otra clave, versión de sesión antigua, cuenta borrada) | 15 ✅ |
+| node:test | `frontend/test/calendar.test.mjs` | `.ics`: hora en UTC y 3 h de duración, 00:00 de Madrid = día completo (también al cambiar de año), horario de verano, escapado de `, ; \` y saltos de línea, líneas de máx. 75 bytes sin partir caracteres, varios conciertos en un calendario | 6 ✅ |
 
 El User Service usa una tabla de usuarios en memoria en lugar de PostgreSQL (`pool.query` sustituido en el test).
 Para comprobar que los tests detectan errores de verdad, se rompió el código a propósito (aceptar contraseñas de 3

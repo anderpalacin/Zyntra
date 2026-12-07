@@ -87,25 +87,50 @@ _mb_throttle = _Throttle(1.1)
 _sfm_throttle = _Throttle(0.6)
 
 
+# Errores pasajeros que merece la pena reintentar: límite de ritmo (429) y fallos del servidor o de la red.
+RETRY_STATUS = {429, 500, 502, 503, 504}
+RETRY_ATTEMPTS = 3
+
+
+def _get_with_retry(service: str, url: str, *, params: dict, headers: dict, throttle: _Throttle,
+                    timeout: float = 10) -> httpx.Response:
+    """GET con hasta RETRY_ATTEMPTS intentos. Devuelve la respuesta (200, 404...) o lanza UpstreamError.
+    Espera lo que pida Retry-After (máx. 3 s) o 0,5 s / 1 s entre intentos."""
+    for attempt in range(RETRY_ATTEMPTS):
+        last = attempt == RETRY_ATTEMPTS - 1
+        throttle.wait()
+        try:
+            resp = httpx.get(url, params=params, headers=headers, timeout=timeout)
+        except httpx.TransportError as exc:  # tiempo agotado, conexión rechazada o cortada
+            if last:
+                raise UpstreamError(f"{service}: {type(exc).__name__}") from exc
+            log.info("%s: %s, reintento %d", service, type(exc).__name__, attempt + 1)
+            time.sleep(0.5 * 2 ** attempt)
+            continue
+        except httpx.HTTPError as exc:
+            raise UpstreamError(f"{service}: {type(exc).__name__}") from exc
+        if resp.status_code not in RETRY_STATUS or last:
+            return resp
+        log.info("%s: HTTP %d, reintento %d", service, resp.status_code, attempt + 1)
+        try:
+            wait = float(resp.headers.get("retry-after") or 0.5 * 2 ** attempt)
+        except ValueError:  # Retry-After también puede ser una fecha
+            wait = 1.0
+        time.sleep(min(max(wait, 0), 3))
+    raise AssertionError("inalcanzable")
+
+
 # ---------------------------------------------------------------- MusicBrainz
 
 def _mb_get(path: str, params: dict) -> dict:
     headers = {"User-Agent": MUSICBRAINZ_USER_AGENT, "Accept": "application/json"}
-    for attempt in range(4):
-        _mb_throttle.wait()
-        try:
-            resp = httpx.get(f"{MB_URL}/{path}", params={**params, "fmt": "json"}, headers=headers, timeout=10)
-        except httpx.HTTPError as exc:
-            raise UpstreamError(f"MusicBrainz: {type(exc).__name__}") from exc
-        if resp.status_code == 503 and attempt < 3:  # saturado o límite de ritmo: reintentar
-            time.sleep(min(float(resp.headers.get("retry-after") or 1), 3))
-            continue
-        if resp.status_code == 404:
-            return {}
-        if resp.status_code != 200:
-            raise UpstreamError(f"MusicBrainz: HTTP {resp.status_code}")
-        return resp.json()
-    raise UpstreamError("MusicBrainz: ocupado")
+    resp = _get_with_retry("MusicBrainz", f"{MB_URL}/{path}", params={**params, "fmt": "json"}, headers=headers,
+                           throttle=_mb_throttle)
+    if resp.status_code == 404:
+        return {}
+    if resp.status_code != 200:
+        raise UpstreamError(f"MusicBrainz: HTTP {resp.status_code}")
+    return resp.json()
 
 
 def _years(life: dict | None) -> dict:
@@ -269,22 +294,13 @@ def artist_image(artist: dict) -> dict | None:
 
 def _sfm_page(artist: dict, city: str, page: int) -> dict:
     headers = {"x-api-key": SETLISTFM_API_KEY, "Accept": "application/json", "Accept-Language": "es"}
-    for attempt in range(3):
-        _sfm_throttle.wait()
-        try:
-            resp = httpx.get(f"{SETLISTFM_URL}/search/setlists",
-                             params={**artist, "cityName": city, "p": page}, headers=headers, timeout=10)
-        except httpx.HTTPError as exc:
-            raise UpstreamError(f"setlist.fm: {type(exc).__name__}") from exc
-        if resp.status_code == 429 and attempt < 2:
-            time.sleep(1.5)
-            continue
-        if resp.status_code == 404:  # setlist.fm responde 404 cuando no hay resultados
-            return {"setlist": [], "total": 0}
-        if resp.status_code != 200:
-            raise UpstreamError(f"setlist.fm: HTTP {resp.status_code}")
-        return resp.json()
-    raise UpstreamError("setlist.fm: demasiadas peticiones")
+    resp = _get_with_retry("setlist.fm", f"{SETLISTFM_URL}/search/setlists",
+                           params={**artist, "cityName": city, "p": page}, headers=headers, throttle=_sfm_throttle)
+    if resp.status_code == 404:  # setlist.fm responde 404 cuando no hay resultados
+        return {"setlist": [], "total": 0}
+    if resp.status_code != 200:
+        raise UpstreamError(f"setlist.fm: HTTP {resp.status_code}")
+    return resp.json()
 
 
 def _map_setlist(s: dict) -> dict:

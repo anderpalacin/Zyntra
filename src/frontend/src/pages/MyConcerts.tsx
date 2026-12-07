@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { Music, Plus, Sparkles, X } from 'lucide-react';
+import { CalendarPlus, Music, Plus, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { formatDate } from '../format';
+import { downloadIcs } from '../calendar';
 import { EventCard } from '../components/EventCard';
 import type { Favorite, Recommendation } from '../types';
 
@@ -82,6 +83,14 @@ export function MyConcerts() {
             </>
           )}
         </button>
+        <button
+          className="ghost"
+          onClick={() => downloadIcs([f.event])}
+          aria-label={`Add ${f.event.name} to calendar`}
+          title="Add to calendar (.ics)"
+        >
+          <CalendarPlus size={18} aria-hidden="true" />
+        </button>
         <button className="ghost" onClick={() => remove(f)} aria-label={`Remove ${f.event.name}`}>
           <X size={18} aria-hidden="true" />
         </button>
@@ -102,7 +111,12 @@ export function MyConcerts() {
 
       {agenda.length > 0 && (
         <section>
-          <h2>My agenda</h2>
+          <div className="section-head">
+            <h2>My agenda</h2>
+            <button className="secondary" onClick={() => downloadIcs(agenda.map((f) => f.event))}>
+              <CalendarPlus size={17} aria-hidden="true" /> Add all to calendar
+            </button>
+          </div>
           <ul className="list">{agenda.map(row)}</ul>
         </section>
       )}

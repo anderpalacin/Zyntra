@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Heart, MapPin, Mic, Navigation } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, CalendarPlus, Check, ChevronRight, Heart, MapPin, Mic, Navigation } from 'lucide-react';
 import { api } from '../api';
+import { downloadIcs } from '../calendar';
 import { useAuth } from '../auth';
 import { formatDate, formatPrice } from '../format';
 import { fallbackArtistName, findLineup, type LineupEntry } from '../artistMatch';
@@ -211,6 +212,9 @@ export function EventDetail() {
             Buy tickets <ArrowUpRight size={18} aria-hidden="true" />
           </a>
         )}
+        <button className="secondary" onClick={() => downloadIcs([event])}>
+          <CalendarPlus size={18} aria-hidden="true" /> Add to calendar
+        </button>
         {lineup && (
           <Link to={viewArtistHref} className="button secondary">
             <Mic size={18} aria-hidden="true" /> View artist

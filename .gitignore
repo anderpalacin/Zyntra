@@ -6,3 +6,7 @@ node_modules/
 dist/
 .idea/
 .gemini/
+
+# Herramientas de diseño (impeccable): caché y contexto locales, no forman parte de la app
+.impeccable/
+PRODUCT.md
