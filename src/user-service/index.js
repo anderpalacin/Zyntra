@@ -3,6 +3,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
+import { pathToFileURL } from 'node:url';
 
 const PORT = Number(process.env.PORT ?? 4000);
 const DATABASE_URL = process.env.DATABASE_URL ?? 'postgresql://zyntra:zyntra@localhost:5434/users';
@@ -18,7 +19,7 @@ if (!JWT_SECRET) {
   process.exit(1);
 }
 
-const pool = new pg.Pool({ connectionString: DATABASE_URL });
+export const pool = new pg.Pool({ connectionString: DATABASE_URL });
 
 async function initDb() {
   await pool.query(`
@@ -118,7 +119,7 @@ async function requireAuth(req, res, next) {
 // Envuelve handlers async para que los errores lleguen al middleware de errores.
 const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
-const app = express();
+export const app = express();
 app.use(express.json());
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
@@ -394,5 +395,8 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Error interno' });
 });
 
-await initDb();
-app.listen(PORT, () => console.log(`User Service listening on :${PORT}`));
+// Solo arranca al ejecutarse (node index.js). Los tests importan `app` y `pool` sin abrir el puerto ni tocar la BD.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  await initDb();
+  app.listen(PORT, () => console.log(`User Service listening on :${PORT}`));
+}

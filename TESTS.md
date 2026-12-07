@@ -6,6 +6,33 @@
 
 > El gateway no se publica en el host; dentro de Docker se entra siempre por el puerto 8080.
 
+## Tests automáticos (7 de diciembre de 2026)
+
+Además de las pruebas manuales de abajo, hay dos baterías que se ejecutan sin Docker, sin base de datos y sin red,
+en menos de un segundo cada una:
+
+```powershell
+# Event Service (Python): mapeo de Ticketmaster, conciertos repetidos entre fuentes y recomendaciones
+cd src/event-service
+.venv\Scripts\python -m pip install -r requirements-dev.txt   # solo la primera vez
+.venv\Scripts\python -m pytest -q
+
+# User Service (Node): registro, login, bloqueo por cuenta y tokens
+cd src/user-service
+npm test
+```
+
+| Batería | Archivo | Qué comprueba | Resultado |
+|---------|---------|---------------|-----------|
+| pytest | `tests/test_ticketmaster.py` | Evento completo → fila de la tabla; hora UTC o local de Madrid; eventos sin fecha o ciudad descartados; campos opcionales a `None`; coordenadas no válidas; textos recortados; género (`Rock / Indie Rock`, sin `Undefined`/`Other`); imagen 16:9 más ancha; parámetros de la petición y sin repetidos (`httpx.get` simulado) | 17 ✅ |
+| pytest | `tests/test_events_logic.py` | `merge_events` (mismo concierto en Ticketmaster y Kulturklik), perfil de gustos y puntuación de recomendaciones (artista > género > ciudad, artista en el título de Kulturklik, nada en común → no se recomienda) | 7 ✅ |
+| node:test | `test/auth.test.js` | Registro (201, email en minúsculas, hash guardado, 409 repetido, 400 por campos, email, contraseña corta o > 72 bytes, tipos y JSON roto); login (token, mismo 401 para contraseña mala y email inexistente, bloqueo tras 5 fallos con `Retry-After`); tokens (válido, sin token, basura, caducado, `alg: none`, otra clave, versión de sesión antigua, cuenta borrada) | 15 ✅ |
+
+El User Service usa una tabla de usuarios en memoria en lugar de PostgreSQL (`pool.query` sustituido en el test).
+Para comprobar que los tests detectan errores de verdad, se rompió el código a propósito (aceptar contraseñas de 3
+caracteres, ignorar la versión de sesión del token, dejar pasar el género `Other`): fallaron las pruebas
+correspondientes, y al restaurar el código volvieron a pasar todas.
+
 ## Resultados
 
 | # | Prueba | Petición | Esperado | Obtenido | ✔ |
