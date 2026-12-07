@@ -3,7 +3,8 @@ import { Music } from 'lucide-react';
 import type { ConcertEvent } from '../types';
 import { formatDate, formatPrice } from '../format';
 
-export function EventCard({ event }: { event: ConcertEvent }) {
+// note: línea extra bajo los datos (p. ej. el motivo de una recomendación).
+export function EventCard({ event, note }: { event: ConcertEvent; note?: string }) {
   const price = formatPrice(event.price);
   return (
     <Link to={`/events/${event.id}`} className="card">
@@ -27,6 +28,7 @@ export function EventCard({ event }: { event: ConcertEvent }) {
             </span>
           )}
         </p>
+        {note && <p className="card-note small">{note}</p>}
       </div>
     </Link>
   );

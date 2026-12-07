@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { Music, Plus, X } from 'lucide-react';
+import { Music, Plus, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { formatDate } from '../format';
-import type { Favorite } from '../types';
+import { EventCard } from '../components/EventCard';
+import type { Favorite, Recommendation } from '../types';
 
 export function MyConcerts() {
   const { user, token, loading } = useAuth();
   const [items, setItems] = useState<Favorite[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [recs, setRecs] = useState<Recommendation[] | null>(null);
 
   useEffect(() => {
     if (!token) return;
@@ -18,6 +20,20 @@ export function MyConcerts() {
       .then(setItems)
       .catch((err: Error) => setError(err.message));
   }, [token]);
+
+  // Recomendaciones a partir de lo guardado; se recalculan al quitar o añadir favoritos.
+  const savedIds = items?.map((f) => f.event_id).join(',');
+  useEffect(() => {
+    if (!token || !savedIds) return setRecs(null);
+    let cancelled = false;
+    api
+      .recommendations(token)
+      .then((list) => !cancelled && setRecs(list))
+      .catch(() => !cancelled && setRecs([])); // si falla, la página sigue funcionando sin la sección
+    return () => {
+      cancelled = true;
+    };
+  }, [token, savedIds]);
 
   if (loading) return <p className="muted">Loading…</p>;
   if (!user || !token) return <Navigate to="/login?next=%2Fme" replace />;
@@ -94,6 +110,19 @@ export function MyConcerts() {
         <section>
           <h2>Saved</h2>
           <ul className="list">{saved.map(row)}</ul>
+        </section>
+      )}
+      {recs && recs.length > 0 && (
+        <section>
+          <h2>
+            <Sparkles size={18} aria-hidden="true" /> Recommended for you
+          </h2>
+          <p className="muted small">Upcoming concerts similar to the ones you saved.</p>
+          <div className="grid">
+            {recs.map((r) => (
+              <EventCard key={r.event.id} event={r.event} note={r.reason} />
+            ))}
+          </div>
         </section>
       )}
     </>

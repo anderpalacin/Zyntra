@@ -193,6 +193,7 @@ input:focus { outline: none; border-color: var(--accent-ink); box-shadow: 0 0 0 
 }
 .card-body p { margin: 0; }
 .card-meta { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.card-note { color: var(--accent-ink); line-height: 1.35; }
 .card-meta .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .price { color: var(--text); font-weight: 600; font-size: 0.9rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .price.free { color: var(--ok); }

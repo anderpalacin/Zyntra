@@ -357,6 +357,34 @@ app.delete(
   }),
 );
 
+// ---------------------------------------------------------------- recomendaciones
+
+// Próximos conciertos parecidos a los guardados (mismo artista, género o ciudad). El cálculo lo hace el Event Service,
+// que tiene el catálogo; aquí solo se le pasan los ids de los favoritos del usuario.
+app.get(
+  '/users/me/recommendations',
+  requireAuth,
+  route(async (req, res) => {
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 12, 1), 50);
+    const { rows } = await pool.query(
+      'SELECT event_id FROM favorites WHERE user_id = $1 ORDER BY created_at DESC LIMIT 200',
+      [req.auth.sub],
+    );
+    if (!rows.length) return res.json([]);
+
+    const qs = new URLSearchParams({ limit: String(limit) });
+    for (const { event_id } of rows) qs.append('saved', String(event_id));
+    let upstream;
+    try {
+      upstream = await fetch(`${EVENT_SERVICE_URL}/events/recommendations?${qs}`, { signal: AbortSignal.timeout(8000) });
+    } catch {
+      throw new HttpError(502, 'Event Service no disponible');
+    }
+    if (!upstream.ok) throw new HttpError(502, 'Event Service no disponible');
+    res.json(await upstream.json());
+  }),
+);
+
 // ---------------------------------------------------------------- errores
 
 app.use((err, _req, res, _next) => {

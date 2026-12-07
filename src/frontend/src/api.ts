@@ -7,6 +7,7 @@ import type {
   ChatTurn,
   ConcertEvent,
   Favorite,
+  Recommendation,
   FavoriteStatus,
   SearchFilters,
   User,
@@ -101,6 +102,9 @@ export const api = {
     request<Favorite>(`/users/me/favorites/${eventId}`, { method: 'PATCH', token, body: { status } }),
   removeFavorite: (token: string, eventId: number) =>
     request<void>(`/users/me/favorites/${eventId}`, { method: 'DELETE', token }),
+
+  recommendations: (token: string, limit = 12) =>
+    request<Recommendation[]>(`/users/me/recommendations?limit=${limit}`, { token }),
 
   ask: (message: string, previous: SearchFilters | null = null, history: ChatTurn[] = []) =>
     request<AssistantResponse>('/assistant', { method: 'POST', body: { message, previous, history } }),

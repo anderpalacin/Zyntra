@@ -460,6 +460,127 @@ def list_cities(q: str | None = Query(None, max_length=100), limit: int = Query(
     return [{"city": c, "count": n} for c, n in ranked]
 
 
+# ---------------------------------------------------------------- recomendaciones
+# Regla sencilla a partir de los conciertos que el usuario guardó: mismo artista (lo que más pesa), mismo género
+# (Ticketmaster trae "Rock / Indie Rock": el género principal cuenta más que el subgénero) y ciudades donde suele ir.
+# Sin LLM: es determinista, instantáneo y no gasta cuota. Cada recomendación lleva el motivo para mostrarlo.
+
+class RecommendationOut(BaseModel):
+    event: EventOut
+    reason: str
+    score: float
+
+
+def _city_key(city: str | None) -> str:
+    return artists.norm(kulturklik.city_name(canonical_city(city or "")))
+
+
+def _taste(saved: list[Event]) -> dict:
+    """Perfil de gustos: artistas, géneros (principal y subgénero) y ciudades, con cuántas veces aparecen."""
+    taste = {"artists": {}, "genres": {}, "subgenres": {}, "cities": {}}
+
+    def bump(kind: str, key: str, label: str) -> None:
+        if key:
+            count, _ = taste[kind].get(key, (0, label))
+            taste[kind][key] = (count + 1, label)
+
+    for e in saved:
+        bump("artists", artists.norm(e.artist), e.artist)
+        parts = [p.strip() for p in (e.genre or "").split("/") if p.strip()]
+        if parts:
+            bump("genres", artists.norm(parts[0]), parts[0])
+        for p in parts[1:]:
+            bump("subgenres", artists.norm(p), p)
+        bump("cities", _city_key(e.city), kulturklik.city_name(canonical_city(e.city)))
+    return taste
+
+
+def _score(e: Event, taste: dict, total: int) -> tuple[float, str] | None:
+    score, reasons = 0.0, []
+    artist = artists.norm(e.artist)
+    title = f" {artists.norm(e.name)} "
+    for key, (_, label) in taste["artists"].items():
+        if len(key) >= 3 and (artist == key or f" {key} " in title):
+            score += 6
+            reasons.append(f"because you saved {label}")
+            break
+    parts = [artists.norm(p) for p in (e.genre or "").split("/") if p.strip()]
+    if parts and parts[0] in taste["genres"]:
+        count, label = taste["genres"][parts[0]]
+        score += 2 + 2 * count / total
+        sub = next((taste["subgenres"][p] for p in parts[1:] if p in taste["subgenres"]), None)
+        if sub:
+            score += 1.5
+            label = sub[1]
+        if not reasons:
+            reasons.append(f"because you like {label}")
+    city = taste["cities"].get(_city_key(e.city))
+    if city:
+        score += 1 + city[0] / total
+        reasons.append(f"in {city[1]}, where you go to concerts" if not reasons else f"in {city[1]}")
+    if not reasons:
+        return None
+    # A igualdad, antes lo más cercano en el tiempo (hasta medio punto menos a los 6 meses).
+    days = max(0.0, (e.date - datetime.now(timezone.utc)).total_seconds() / 86400)
+    score -= min(days / 180, 1) * 0.5
+    text = " · ".join(reasons)
+    text = text[0].upper() + text[1:]
+    return score, text
+
+
+CANCELLED = re.compile(r"(cancelad[oa]|aplazad[oa]|suspendid[oa]|bertan behera)", re.IGNORECASE)
+
+
+@app.get("/events/recommendations", response_model=list[RecommendationOut])
+def recommendations(
+    saved: list[int] = Query([], description="Ids de los conciertos guardados por el usuario"),
+    limit: int = Query(12, ge=1, le=50),
+    db: Session = Depends(get_db),
+):
+    """Próximos conciertos parecidos a los guardados (artista, género, ciudad), de más a menos afines."""
+    ids = [i for i in dict.fromkeys(saved) if 0 < i <= 2_147_483_647][:200]
+    liked = db.scalars(select(Event).where(Event.id.in_(ids))).all() if ids else []
+    if not liked:
+        return []
+    taste = _taste(liked)
+
+    # Candidatos: próximos, que no estén guardados y que compartan algo con los gustos (el filtro fino es _score).
+    conds = [_ilike(Event.artist, label, True) for _, label in list(taste["artists"].values())[:30] if len(label) >= 3]
+    conds += [_ilike(Event.name, label, True) for _, label in list(taste["artists"].values())[:30] if len(label) >= 3]
+    conds += [Event.genre.ilike(f"{_like(label)}%", escape="\\") for _, label in taste["genres"].values()]
+    conds += [_filtered(select(Event), Filters(city=label)).whereclause for _, label in taste["cities"].values()]
+    sources = ["ticketmaster", "kulturklik", "tm_artist"] + (["demo"] if MODE == "Demo" else [])
+    stmt = select(Event).where(Event.source.in_(sources), Event.id.notin_(ids), or_(*conds))
+    if MODE != "Demo":
+        stmt = stmt.where(Event.date >= datetime.now(timezone.utc))
+    candidates = db.scalars(stmt.order_by(Event.date).limit(3000)).all()
+
+    # Los guardados van primero en merge_events: así se descarta el mismo concierto venido de otra fuente
+    # (guardado de Ticketmaster y repetido en Kulturklik). Tampoco se recomiendan los cancelados o aplazados.
+    others = [e for e in candidates if e.source != "kulturklik"]
+    merged = merge_events(liked, others, [e for e in candidates if e.source == "kulturklik"])
+    ranked = []
+    for e in merged:
+        if e.id in ids or CANCELLED.search(e.name):
+            continue
+        scored = _score(e, taste, len(liked))
+        if scored:
+            ranked.append((scored[0], scored[1], e))
+    ranked.sort(key=lambda r: -r[0])
+
+    # Variedad: como mucho dos conciertos del mismo artista.
+    out, per_artist = [], {}
+    for score, reason, e in ranked:
+        key = artists.norm(e.artist)
+        if per_artist.get(key, 0) >= 2:
+            continue
+        per_artist[key] = per_artist.get(key, 0) + 1
+        out.append(RecommendationOut(event=EventOut.model_validate(e), reason=reason, score=round(score, 2)))
+        if len(out) == limit:
+            break
+    return out
+
+
 @app.get("/events/{event_id}", response_model=EventOut)
 def get_event(event_id: int = Path(ge=1, le=2_147_483_647), db: Session = Depends(get_db)):
     event = db.get(Event, event_id)

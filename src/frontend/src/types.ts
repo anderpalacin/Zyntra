@@ -42,6 +42,12 @@ export interface Favorite {
   created_at: string;
 }
 
+export interface Recommendation {
+  event: ConcertEvent;
+  reason: string; // "Because you like Indie Rock · in Bilbao"
+  score: number;
+}
+
 export interface SearchFilters {
   city: string | null;
   genre: string | null;
